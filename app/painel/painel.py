@@ -73,8 +73,8 @@ c4.metric("Sensores ativos", int(metricas["sensor_id"].nunique()) if len(metrica
 
 # ------------------------------------------------------------- status por hora
 st.subheader("Leituras por status ao longo do dia")
-por_status = resumo.melt(id_vars=["hora", "linha_id"], value_vars=["n_ok", "n_warning", "n_error"],
-                         var_name="status", value_name="leituras")
+por_status = resumo[["hora", "linha_id", "n_ok", "n_warning", "n_error"]].melt(
+    id_vars=["hora", "linha_id"], var_name="status", value_name="leituras")
 por_status["status"] = por_status["status"].str.removeprefix("n_")
 st.altair_chart(
     alt.Chart(por_status).mark_bar().encode(

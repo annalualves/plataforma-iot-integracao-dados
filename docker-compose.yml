@@ -265,6 +265,7 @@ services:
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"   # sem login: só para uso local
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
       PYTHONPATH: /opt/app
+      SPARK_CONF_DIR: /opt/app/spark/conf
     ports:
       - "8082:8080"   # a 8080 já é do console do Kafka
     volumes:

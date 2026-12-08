@@ -23,4 +23,5 @@ RUN JARS=$(python -c "import os, pyspark; print(os.path.join(os.path.dirname(pys
 
 COPY --chown=airflow:root app /opt/app
 COPY --chown=airflow:root dags /opt/airflow/dags
-ENV PYTHONPATH=/opt/app
+ENV PYTHONPATH=/opt/app \
+    SPARK_CONF_DIR=/opt/app/spark/conf

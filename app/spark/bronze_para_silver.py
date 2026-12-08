@@ -65,7 +65,7 @@ def separar_validas(bronze):
         F.col("_kafka.particao").alias("kafka_particao"),
         F.col("_kafka.offset").alias("kafka_offset"),
         F.col("_ingestao_ts").alias("ingestao_ts"),
-    )
+    ).dropDuplicates(["kafka_particao", "kafka_offset"])  # lote regravado não duplica a quarentena
     return validas, quarentena
 
 

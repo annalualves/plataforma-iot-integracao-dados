@@ -81,3 +81,9 @@ def test_leituras_distintas_sao_mantidas(spark):
     registros.append(_registro(_leitura(sensor="S-L1-M01-VIBR"), 10))
     leituras, _ = _rodar(spark, registros)
     assert len(leituras) == 6
+
+
+def test_quarentena_nao_duplica_lote_regravado(spark):
+    invalida = _registro(None, 3, bruto="xx", erro="json invalido: x")
+    _, quarentena = _rodar(spark, [invalida, invalida])
+    assert len(quarentena) == 1

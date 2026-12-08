@@ -14,7 +14,9 @@ S3_ENDPOINT = _env("S3_ENDPOINT", "http://localhost:9000")
 S3_ACCESS_KEY = _env("S3_ACCESS_KEY", "rustfsadmin")
 S3_SECRET_KEY = _env("S3_SECRET_KEY", "rustfsadmin123")
 BUCKET_BRONZE = _env("BUCKET_BRONZE", "bronze")
-BUCKETS = [BUCKET_BRONZE, "silver", "gold"]
+BUCKET_SILVER = _env("BUCKET_SILVER", "silver")
+BUCKET_GOLD = _env("BUCKET_GOLD", "gold")
+BUCKETS = [BUCKET_BRONZE, BUCKET_SILVER, BUCKET_GOLD]
 
 CASSANDRA_HOST = _env("CASSANDRA_HOST", "localhost")
 CASSANDRA_KEYSPACE = _env("CASSANDRA_KEYSPACE", "iot")

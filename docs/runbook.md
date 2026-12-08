@@ -45,10 +45,41 @@ Como os nomes dos arquivos dependem da partição e dos offsets, os arquivos reg
 os anteriores quando os lotes coincidem. Diferenças de recorte entre lotes podem gerar
 sobreposição, resolvida na Silver pela deduplicação por `(particao, offset)`.
 
+## Pipeline (Airflow + Spark)
+
+```powershell
+docker compose --profile pipeline ps
+docker compose logs --tail 100 airflow
+docker compose exec airflow airflow dags list-runs pipeline_medalhao
+```
+
+| Sintoma | Causa provável | O que fazer |
+|---|---|---|
+| `aguardar_bronze` falha com "Bronze sem arquivos" | A ingestão não rodou no dia (UTC) processado | Subir o perfil `ingestao` por alguns minutos, ou disparar a DAG com `{"dt": "<dia com dados>"}` |
+| Tarefa Spark com `Exited (137)` ou `OutOfMemoryError` | Faltou memória no container do Airflow | Parar os outros perfis. Conferir com `docker stats` |
+| `ClassNotFoundException: S3AFileSystem` | Imagem antiga, sem os jars do hadoop-aws | `docker compose build airflow` |
+| A DAG não aparece na interface | Erro de importação na DAG | `docker compose exec airflow airflow dags list-import-errors` |
+| `verificar_silver` acusa duplicatas | Mudança na regra de deduplicação | Ver o log da tarefa, que mostra a contagem. Corrigir e reprocessar o dia |
+
+### Reprocessar um dia
+
+```powershell
+docker compose exec airflow airflow dags trigger pipeline_medalhao -c '{\"dt\": \"2026-12-08\"}'
+```
+
+Ou rodar um job direto, fora do Airflow:
+
+```powershell
+docker compose exec airflow bash -c "cd /opt/app && spark-submit spark/bronze_para_silver.py --dt 2026-12-08"
+docker compose exec airflow bash -c "cd /opt/app && python -m spark.verificacoes --camada silver --dt 2026-12-08"
+```
+
+Os jobs sobrescrevem só a partição do dia, então reprocessar é seguro.
+
 ## Começar do zero
 
 ```powershell
-docker compose --profile ingestao --profile catalogo down -v
+docker compose --profile ingestao --profile catalogo --profile pipeline --profile painel down -v
 docker compose build
 docker compose --profile ingestao up -d
 ```

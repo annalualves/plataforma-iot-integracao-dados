@@ -121,3 +121,41 @@ RETURN m.id AS usa_a_peca, collect(DISTINCT d.id) AS impactadas_em_seguida;
 Buckets `bronze`, `silver` e `gold` (os dois últimos para a Entrega 2). A Bronze guarda tudo o que
 passou pelo Kafka, sem transformação, e é a fonte para reprocessar qualquer outra camada.
 Ver [ADR 0002](adr/0002-rustfs-como-object-storage.md) e [ADR 0003](adr/0003-formato-e-particionamento-da-bronze.md).
+
+## Silver e Gold (Entrega 2)
+
+Parquet no RustFS, particionado por `dt=AAAA-MM-DD` (UTC). Gerados pelos jobs Spark em `app/spark/`.
+Ver [ADR 0006](adr/0006-silver-e-gold-em-parquet.md).
+
+### `silver/leituras`
+
+Uma linha por leitura válida, **sem duplicatas** por `(sensor_id, ts)`.
+
+| Coluna | Tipo | Origem |
+|---|---|---|
+| `evento_id`, `sensor_id`, `maquina_id`, `linha_id`, `setor`, `tipo`, `unidade`, `status` | string | mensagem |
+| `valor` | double | mensagem |
+| `ts` | timestamp (UTC) | mensagem, convertido de ISO 8601 |
+| `hora` | int | derivado de `ts` |
+| `anomalia_injetada` | string | mensagem (gabarito) |
+| `versao_schema` | int | mensagem |
+| `tipo_maquina`, `posicao_na_linha` | string, int | catálogo (`fabrica.json`) |
+| `kafka_particao`, `kafka_offset`, `ingestao_ts` | int, long, timestamp | metadados da Bronze (linhagem) |
+| `dt` | partição | dia da leitura |
+
+### `silver/quarentena`
+
+Registros que falharam na validação: `motivo`, `conteudo` (texto original ou o JSON lido),
+`kafka_particao`, `kafka_offset`, `ingestao_ts`, `dt`.
+
+### Gold
+
+| Tabela | Granularidade | Principais colunas | Atende |
+|---|---|---|---|
+| `metricas_sensor_hora` | sensor × hora | `valor_min/medio/max`, `desvio_padrao`, `leituras`, `n_warning`, `n_error`, `disponibilidade` | evolução de cada sensor, sensores com falha de envio |
+| `resumo_linha_hora` | linha × hora | `leituras`, `n_ok/warning/error`, `pct_ok/warning/error`, `sensores_ativos` | visão operacional por linha |
+| `saude_maquina_dia` | máquina × dia | `leituras`, `n_fora_do_normal`, `pct_fora_do_normal`, `pior_status`, `ranking` | quais máquinas precisam de atenção |
+| `anomalias_injetadas_hora` | linha × hora × tipo | `leituras`, `sensores` | gabarito para avaliar a detecção (Entrega 3) |
+
+`disponibilidade` = leituras do sensor na hora ÷ rodadas do simulador na hora (número de `ts`
+distintos). Um sensor com anomalia `ausente` fica abaixo de 1.

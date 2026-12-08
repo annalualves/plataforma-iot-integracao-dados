@@ -7,8 +7,11 @@ Uma fábrica simulada com 2 linhas de produção, 10 máquinas e 50 sensores env
 leituras, guarda o dado bruto na camada **Bronze** e distribui cada tipo de informação para o banco
 NoSQL mais adequado.
 
-**Entrega 1 — Fundação** (este estado do repositório): infraestrutura Docker, simulador de sensores,
-modelagem NoSQL e ingestão para a camada Bronze.
+- **Entrega 1 — Fundação:** infraestrutura Docker, simulador de sensores, modelagem NoSQL e
+  ingestão para a camada Bronze.
+- **Entrega 2 — Pipeline** (este estado do repositório): jobs Spark Bronze → Silver → Gold, DAG do
+  Airflow versionada em `dags/` e dashboard Streamlit sobre a Gold.
+  [Evidências](#evidências-da-entrega-2).
 
 ```mermaid
 flowchart LR
@@ -21,6 +24,10 @@ flowchart LR
     CAT --> CG[Carga do catálogo]
     CG -->|"máquinas e sensores"| M[(MongoDB)]
     CG -->|"topologia da fábrica"| N[(Neo4j)]
+    AF["Airflow<br/>DAG pipeline_medalhao"] -->|"spark-submit"| SP["Spark<br/>Bronze → Silver → Gold"]
+    B --> SP
+    SP -->|"Parquet"| SG[("RustFS<br/>silver · gold")]
+    SG --> PN["Painel Streamlit"]
 ```
 
 Detalhes em [docs/arquitetura.md](docs/arquitetura.md), modelagem em
@@ -33,16 +40,21 @@ Detalhes em [docs/arquitetura.md](docs/arquitetura.md), modelagem em
 
 Todo o resto (Python, bancos, Kafka) roda dentro do Docker.
 
-## Por que o projeto sobe em dois grupos
+## Por que o projeto sobe em grupos
 
-O ambiente completo não cabe em 8 GB de RAM. Por isso os serviços estão em dois **perfis**:
+O ambiente completo não cabe em 8 GB de RAM. Por isso os serviços estão em **perfis**:
 
 | Perfil | Serviços | Memória aproximada |
 |---|---|---|
 | `ingestao` | RustFS, Kafka, Cassandra, Redis, console do Kafka, simulador, consumidor | ~2,5 a 3 GB |
 | `catalogo` | MongoDB, Neo4j, Mongo Express, carga do catálogo | ~1,5 GB |
+| `pipeline` | RustFS, Airflow (com Spark local), PostgreSQL do Airflow | ~1,5 GB parado, ~2,2 GB rodando um job |
+| `painel` | RustFS, dashboard Streamlit | ~0,4 GB |
 
-**Suba um perfil de cada vez.** Feche navegadores com muitas abas enquanto o ambiente roda.
+**Num PC de 8 GB, suba um perfil de cada vez.** Feche navegadores com muitas abas enquanto o
+ambiente roda. Com 16 GB, `ingestao` + `pipeline` + `painel` rodam juntos.
+
+O RustFS faz parte de `ingestao`, `pipeline` e `painel`, porque todos leem ou gravam no data lake.
 
 ## Passo a passo
 
@@ -52,11 +64,14 @@ Todos os comandos são no **PowerShell**, dentro da pasta do projeto:
 cd "C:\Users\annal\Integração de dados\plataforma-iot"
 ```
 
-### 1. Construir a imagem Python (só na primeira vez, ou quando o código mudar)
+### 1. Construir as imagens (só na primeira vez, ou quando o código mudar)
 
 ```powershell
-docker compose build
+docker compose --profile ingestao --profile pipeline build simulador airflow
 ```
+
+São duas imagens: `plataforma-iot-app` (Python da ingestão, das cargas e do painel) e
+`plataforma-iot-pipeline` (Airflow + Java + PySpark, ~3 GB). A primeira construção leva alguns minutos.
 
 ### 2. Subir a ingestão
 
@@ -114,19 +129,95 @@ docker compose run --rm ferramentas python -m consultas.consultas_exemplo --banc
 
 No Neo4j Browser, rode `MATCH (n) RETURN n` para ver o grafo inteiro.
 
-### 5. Parar tudo
+### 5. Rodar o pipeline (Bronze → Silver → Gold)
+
+Deixe a ingestão rodar alguns minutos antes, para a Bronze ter dados do dia. Depois:
 
 ```powershell
-docker compose --profile ingestao --profile catalogo stop     # para, mantendo os dados
-docker compose --profile ingestao --profile catalogo down     # remove os containers, mantém os dados
-docker compose --profile ingestao --profile catalogo down -v  # apaga TUDO, inclusive os dados
+docker compose --profile ingestao stop        # num PC de 8 GB
+docker compose --profile pipeline up -d
 ```
 
-### 6. Rodar os testes
+O Airflow leva cerca de 30 segundos para subir. Abra http://localhost:8082 (sem login). A DAG
+`pipeline_medalhao` já vem ativada e roda **de hora em hora**. Para rodar agora, clique em
+**Trigger**, ou:
 
 ```powershell
-docker compose run --rm --no-deps ferramentas pytest -q
+docker compose exec airflow airflow dags trigger pipeline_medalhao
 ```
+
+A execução leva cerca de 25 segundos e tem 5 tarefas: `aguardar_bronze` → `bronze_para_silver`
+(Spark) → `verificar_silver` → `silver_para_gold` (Spark) → `verificar_gold`. As contagens de cada
+etapa aparecem no log das tarefas.
+
+Para processar outro dia: **Trigger** com a configuração `{"dt": "2026-12-08"}`. Os dias são em UTC.
+Rodar de novo não duplica nada: cada job sobrescreve só a partição do dia.
+
+Os dados ficam no RustFS (http://localhost:9001), nos buckets `silver` (`leituras`, `quarentena`)
+e `gold` (`metricas_sensor_hora`, `resumo_linha_hora`, `saude_maquina_dia`,
+`anomalias_injetadas_hora`). As tabelas estão descritas em
+[docs/modelagem-nosql.md](docs/modelagem-nosql.md#silver-e-gold-entrega-2).
+
+### 6. Abrir o dashboard
+
+```powershell
+docker compose --profile pipeline stop        # num PC de 8 GB
+docker compose --profile painel up -d
+```
+
+Abra http://localhost:8501. O painel lê a Gold e mostra, para o dia escolhido: indicadores
+gerais, leituras por status ao longo do dia, disponibilidade de cada sensor por hora, ranking de
+saúde das máquinas, anomalias injetadas e métricas detalhadas por sensor.
+
+| Endereço | O que é | Login |
+|---|---|---|
+| http://localhost:8082 | Airflow (DAG `pipeline_medalhao`) | — |
+| http://localhost:8501 | Dashboard da Gold | — |
+
+### 7. Parar tudo
+
+```powershell
+$perfis = "--profile", "ingestao", "--profile", "catalogo", "--profile", "pipeline", "--profile", "painel"
+docker compose @perfis stop     # para, mantendo os dados
+docker compose @perfis down     # remove os containers, mantém os dados
+docker compose @perfis down -v  # apaga TUDO, inclusive os dados
+```
+
+### 8. Rodar os testes
+
+```powershell
+docker compose run --rm --no-deps ferramentas pytest -q                                   # sem os testes do Spark
+docker compose --profile pipeline run --rm --no-deps airflow bash -c "cd /opt/app && pytest -q"  # todos, inclusive Spark
+```
+
+## Evidências da Entrega 2
+
+Execução real em 08/12/2026, com o simulador rodando desde as 19h50 (UTC). Durante o teste, o
+tópico do Kafka foi reprocessado desde o início (ver [runbook](docs/runbook.md)) e duas mensagens
+inválidas foram publicadas de propósito, para exercitar a deduplicação e a quarentena.
+
+**Dashboard** (`app/painel/painel.py`), lendo a Gold:
+
+![Dashboard da camada Gold](docs/evidencias/entrega2/01-painel-dashboard.png)
+
+**DAG no Airflow**: execuções agendadas e manuais, todas com sucesso:
+
+![Execuções da DAG](docs/evidencias/entrega2/02-airflow-dag-execucoes.png)
+
+![Grafo da DAG](docs/evidencias/entrega2/03-airflow-dag-grafo.png)
+
+**Log do job Bronze → Silver**: 65.692 registros lidos da Bronze (com os lotes sobrepostos do
+reprocessamento), 27.690 duplicatas removidas, 2 mensagens em quarentena e 37.998 leituras na Silver:
+
+![Log do bronze_para_silver](docs/evidencias/entrega2/04-airflow-log-bronze-para-silver.png)
+
+**Verificação de qualidade da Gold**, sem problemas:
+
+![Log do verificar_gold](docs/evidencias/entrega2/05-airflow-log-verificar-gold.png)
+
+**Buckets no RustFS**: as três camadas do data lake:
+
+![Buckets no RustFS](docs/evidencias/entrega2/06-rustfs-buckets.png)
 
 ## Como mandar um erro para análise
 
@@ -149,6 +240,8 @@ Copie `.env.example` para `.env` e ajuste. O padrão funciona sem `.env`.
 | `LOTE_MAX_MENSAGENS` | `2000` | tamanho máximo do lote gravado na Bronze |
 | `LOTE_MAX_SEGUNDOS` | `60` | tempo máximo de espera para gravar um lote |
 
+Para rodar a DAG com menos frequência, mude `schedule="@hourly"` em `dags/pipeline_medalhao.py`.
+
 ## Estrutura
 
 ```
@@ -159,18 +252,22 @@ plataforma-iot/
 │   ├── simulador/              gerador de leituras e envio ao Kafka
 │   ├── ingestao/               consumidor e regras da camada Bronze
 │   ├── infra/                  criação de buckets, tópico, schema do Cassandra e cargas
+│   ├── spark/                  jobs Spark (Bronze → Silver → Gold) e verificações de qualidade
+│   ├── painel/                 dashboard Streamlit da Gold
 │   ├── consultas/              consultas de exemplo e verificação da Bronze
-│   ├── comum/                  configuração, logs em JSON, schema das mensagens
+│   ├── comum/                  configuração, logs em JSON, schema das mensagens, leitura do lake
 │   └── tests/                  testes automatizados (pytest)
+├── dags/                       DAG do Airflow (pipeline_medalhao)
+├── pipeline/                   imagem do Airflow com Java e PySpark
 ├── docs/
 │   ├── arquitetura.md
 │   ├── modelagem-nosql.md
 │   ├── runbook.md              operação e solução de problemas
-│   └── adr/                    registros de decisão de arquitetura
+│   ├── adr/                    registros de decisão de arquitetura
+│   └── evidencias/             prints das entregas
 └── logs/                       saídas de comandos para análise (fora do Git)
 ```
 
-## Próximas entregas
+## Próxima entrega
 
-- **Entrega 2 — Pipeline:** jobs Spark Bronze → Silver → Gold, DAGs no Airflow e dashboard básico.
 - **Entrega 3 — Integração final:** pipeline de streaming, alertas de anomalias, testes de qualidade e demonstração.

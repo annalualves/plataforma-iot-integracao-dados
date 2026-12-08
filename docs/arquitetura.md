@@ -1,4 +1,4 @@
-# Arquitetura — Entrega 1 (Fundação)
+# Arquitetura
 
 ## Cenário
 
@@ -28,9 +28,13 @@ flowchart LR
         CG --> M[("MongoDB<br/>máquinas e sensores")]
         CG --> N[("Neo4j<br/>topologia")]
     end
-    subgraph "Próximas entregas"
-        B -.-> SP["Spark<br/>Silver e Gold"]
-        SP -.-> AF["Airflow"]
+    subgraph "Pipeline (Entrega 2)"
+        AF["Airflow<br/>DAG pipeline_medalhao"] --> SP["Spark local<br/>bronze_para_silver<br/>silver_para_gold"]
+        B --> SP
+        SP -->|"Parquet"| SG[("RustFS<br/>silver · gold")]
+        SG --> PN["Painel Streamlit"]
+    end
+    subgraph "Próxima entrega"
         K -.-> ST["Streaming<br/>alertas"]
     end
 ```
@@ -88,6 +92,33 @@ Caminho: `bronze/sensores/leituras/dt=2026-11-24/hora=13/p1-000000004000-0000000
 Uma mensagem que não é JSON válido também é guardada, em `bruto`, com o motivo em `_erro_parse`.
 A Bronze nunca descarta dados. Ver [ADR 0003](adr/0003-formato-e-particionamento-da-bronze.md).
 
+## Pipeline em lote (Entrega 2)
+
+```mermaid
+flowchart LR
+    A["aguardar_bronze"] --> B["bronze_para_silver<br/>(Spark)"] --> C["verificar_silver"] --> D["silver_para_gold<br/>(Spark)"] --> E["verificar_gold"]
+```
+
+A DAG `pipeline_medalhao` (`dags/pipeline_medalhao.py`) roda de hora em hora e reprocessa o dia
+corrente (UTC). Também pode ser disparada à mão com `{"dt": "AAAA-MM-DD"}` para outro dia.
+
+1. **aguardar_bronze** confere se há arquivos em `bronze/sensores/leituras/dt=<dia>/`.
+2. **bronze_para_silver** lê o JSONL do dia com schema explícito e separa válidas de inválidas
+   (inválidas vão para `silver/quarentena`). Depois deduplica por `(particao, offset)` e por
+   `(sensor_id, ts)`, enriquece com o catálogo e grava `silver/leituras` em Parquet.
+3. **verificar_silver** falha se a partição estiver vazia, se houver duplicatas, nulos em
+   campos obrigatórios ou status inválido.
+4. **silver_para_gold** grava as quatro tabelas da Gold.
+5. **verificar_gold** falha se alguma tabela essencial estiver vazia ou se a disponibilidade
+   sair de [0, 1].
+
+Os jobs reescrevem só a partição do dia processado (sobrescrita dinâmica). Rodar de novo dá o
+mesmo resultado. O Spark roda em modo local dentro do container do Airflow
+([ADR 0007](adr/0007-airflow-com-spark-local.md)). As tabelas estão descritas em
+[modelagem-nosql.md](modelagem-nosql.md#silver-e-gold-entrega-2).
+
+O painel (`app/painel/painel.py`) lê a Gold com pyarrow, sem Spark.
+
 ## Serviços e portas
 
 | Serviço | Perfil | Porta(s) | Limite de memória |
@@ -102,13 +133,21 @@ A Bronze nunca descarta dados. Ver [ADR 0003](adr/0003-formato-e-particionamento
 | neo4j | catalogo | 7474, 7687 | 900 MB |
 | mongo-express | catalogo | 8081 | 128 MB |
 | carga-catalogo | catalogo | — | 192 MB |
+| airflow (com Spark local) | pipeline | 8082 | 2,5 GB |
+| airflow-db (PostgreSQL) | pipeline | — | 256 MB |
+| painel (Streamlit) | painel | 8501 | 384 MB |
+
+O `rustfs` faz parte dos perfis `ingestao`, `pipeline` e `painel`.
 
 Ver [ADR 0005](adr/0005-perfis-e-limites-de-memoria.md).
 
-## Observabilidade nesta entrega
+## Observabilidade
 
 - Todos os serviços Python escrevem **logs estruturados em JSON** (`app/comum/log.py`), com campos
   como `mensagens`, `validas`, `invalidas`, `duracao_ms` e offsets por partição.
 - O consumidor mantém **métricas** no Redis (`metricas:consumidor_bronze`): mensagens, inválidas e lotes.
 - O Redis registra quando cada sensor foi visto pela última vez (`sensores:ultimo_visto`), base
   para o alerta de sensor parado na Entrega 3.
+- Os jobs Spark e as verificações registram em JSON as contagens de cada etapa (lidas da Bronze,
+  válidas, quarentena, duplicatas removidas, linhas por tabela da Gold). Esses logs aparecem nas
+  tarefas da DAG, na interface do Airflow.

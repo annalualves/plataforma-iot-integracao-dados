@@ -1,4 +1,5 @@
 import json
+from datetime import timezone
 
 import pytest
 
@@ -41,7 +42,8 @@ def test_leitura_valida_vira_linha_tipada_e_enriquecida(spark):
     l = leituras[0]
     assert l.hora == 13 and l.dt == DT and l.valor == 55.0
     assert l.tipo_maquina == "serra_fita" and l.posicao_na_linha == 1
-    assert l.ts.isoformat().startswith("2026-11-24T13:00")
+    # o PySpark devolve o timestamp no fuso local do processo; em UTC é 13:00
+    assert l.ts.astimezone(timezone.utc).isoformat().startswith("2026-11-24T13:00")
 
 
 def test_invalidas_vao_para_quarentena_com_motivo(spark):

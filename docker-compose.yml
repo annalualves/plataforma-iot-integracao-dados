@@ -1,8 +1,10 @@
-# Plataforma IoT - Integração de Dados II (Entrega 1 - Fundação)
+# Plataforma IoT - Integração de Dados II (Entregas 1 e 2)
 #
-# O ambiente é dividido em dois perfis para caber num PC com 8 GB de RAM:
+# O ambiente é dividido em perfis para caber num PC com 8 GB de RAM:
 #   - ingestao: simulador -> Kafka -> consumidor -> RustFS (Bronze), Cassandra e Redis
 #   - catalogo: MongoDB e Neo4j com o catálogo da fábrica
+#   - pipeline: Airflow + Spark (Bronze -> Silver -> Gold no RustFS)
+#   - painel:   dashboard Streamlit lendo a Gold
 # Suba um perfil de cada vez. Veja o README para os comandos.
 
 name: plataforma-iot
@@ -35,7 +37,7 @@ services:
   # ---------------------------------------------------------------- ingestao
   rustfs:
     image: rustfs/rustfs:latest
-    profiles: ["ingestao"]
+    profiles: ["ingestao", "pipeline", "painel"]
     ports:
       - "9000:9000"   # API S3
       - "9001:9001"   # console web
@@ -226,6 +228,73 @@ services:
     mem_limit: 192m
     restart: "no"
 
+  # ---------------------------------------------------------------- pipeline
+  # Banco de metadados do Airflow (execuções, estado das tarefas).
+  airflow-db:
+    image: postgres:16-alpine
+    profiles: ["pipeline"]
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Airflow em modo standalone (api-server, scheduler, dag-processor e triggerer num
+  # só container). Os jobs Spark rodam aqui mesmo, em modo local (ver ADR 0007).
+  airflow:
+    build:
+      context: .
+      dockerfile: pipeline/Dockerfile
+    image: plataforma-iot-pipeline:latest
+    profiles: ["pipeline"]
+    command: ["airflow", "standalone"]
+    environment:
+      <<: *app-env
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "2"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"   # sem login: só para uso local
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
+      PYTHONPATH: /opt/app
+    ports:
+      - "8082:8080"   # a 8080 já é do console do Kafka
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./app:/opt/app
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+    mem_limit: 2500m
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ painel
+  painel:
+    <<: *app
+    profiles: ["painel"]
+    command: ["streamlit", "run", "painel/painel.py", "--server.port", "8501",
+              "--server.address", "0.0.0.0", "--server.headless", "true",
+              "--browser.gatherUsageStats", "false"]
+    environment:
+      <<: *app-env
+      PYTHONPATH: /app
+    ports:
+      - "8501:8501"
+    depends_on:
+      - rustfs
+    mem_limit: 384m
+    restart: unless-stopped
+
   # ------------------------------------------------------- uso sob demanda
   # Para rodar consultas, verificações e testes:
   #   docker compose run --rm ferramentas python -m consultas.verificar_bronze
@@ -240,3 +309,4 @@ volumes:
   cassandra-data:
   mongo-data:
   neo4j-data:
+  airflow-db-data:

@@ -83,7 +83,7 @@ st.altair_chart(
         color=alt.Color("status:N", scale=CORES_STATUS, title="Status"),
         column=alt.Column("linha_id:N", title="Linha"),
         tooltip=["linha_id", "hora", "status", "leituras"],
-    ).properties(height=260),
+    ).properties(height=260, width=380),
 )
 fora_por_hora = resumo.assign(pct_fora=resumo["pct_warning"] + resumo["pct_error"])
 st.altair_chart(
@@ -100,6 +100,7 @@ st.altair_chart(
 esq, dir_ = st.columns([3, 2])
 with esq:
     st.subheader("Disponibilidade por sensor e hora")
+    st.caption("A hora corrente ainda está sendo ingerida e pode aparecer com disponibilidade menor.")
     st.altair_chart(
         alt.Chart(metricas).mark_rect().encode(
             x=alt.X("hora:O", title="Hora (UTC)"),
@@ -107,7 +108,7 @@ with esq:
             color=alt.Color("disponibilidade:Q", title="Disponib.",
                             scale=alt.Scale(scheme="redyellowgreen", domain=[0.9, 1.0], clamp=True)),
             tooltip=["sensor_id", "hora", alt.Tooltip("disponibilidade:Q", format=".1%"), "leituras"],
-        ).properties(height=max(300, 12 * metricas["sensor_id"].nunique())),
+        ).properties(height=max(300, 17 * metricas["sensor_id"].nunique())),
         use_container_width=True,
     )
 with dir_:

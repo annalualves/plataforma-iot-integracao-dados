@@ -1,0 +1,5 @@
+pyspark==3.5.9
+boto3>=1.36,<2
+pyarrow>=17
+pandas>=2.2
+pytest>=8,<9

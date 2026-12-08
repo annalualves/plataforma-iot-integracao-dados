@@ -5,3 +5,6 @@ redis>=5,<6
 pymongo>=4.8,<5
 neo4j>=5.20,<6
 pytest>=8,<9
+pandas>=2.2,<3
+pyarrow>=17
+streamlit>=1.40,<2

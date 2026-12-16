@@ -34,6 +34,9 @@ RUN JARS=$(python -c "import os, pyspark; print(os.path.join(os.path.dirname(pys
     && curl -fsSL -o "$JARS/commons-pool2-2.11.1.jar" \
        $M/org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar
 
+# checkpoint do streaming (o volume herda o dono desta pasta: o usuário airflow)
+RUN mkdir -p /opt/airflow/checkpoints
+
 COPY --chown=airflow:root app /opt/app
 COPY --chown=airflow:root dags /opt/airflow/dags
 ENV PYTHONPATH=/opt/app \

@@ -1,10 +1,12 @@
-# Plataforma IoT - Integração de Dados II (Entregas 1 e 2)
+# Plataforma IoT - Integração de Dados II (Entregas 1, 2 e 3)
 #
 # O ambiente é dividido em perfis para caber num PC com 8 GB de RAM:
 #   - ingestao: simulador -> Kafka -> consumidor -> RustFS (Bronze), Cassandra e Redis
 #   - catalogo: MongoDB e Neo4j com o catálogo da fábrica
 #   - pipeline: Airflow + Spark (Bronze -> Silver -> Gold no RustFS)
 #   - painel:   dashboard Streamlit lendo a Gold
+#   - streaming: Spark Structured Streaming com os alertas de anomalia (junto com "ingestao")
+# A API (porta 8000) sobe com "ingestao" ou "catalogo".
 # Suba um perfil de cada vez. Veja o README para os comandos.
 
 name: plataforma-iot
@@ -172,6 +174,17 @@ services:
     mem_limit: 256m
     restart: unless-stopped
 
+  # API da plataforma (FastAPI): lê Redis, Cassandra, MongoDB, Neo4j e a Gold.
+  # Com um perfil desligado, as rotas daquele banco respondem 503.
+  api:
+    <<: *app
+    profiles: ["ingestao", "catalogo"]
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    mem_limit: 256m
+    restart: unless-stopped
+
   # ---------------------------------------------------------------- catalogo
   mongo:
     image: mongo:7.0
@@ -280,6 +293,28 @@ services:
     mem_limit: 2500m
     restart: unless-stopped
 
+  # --------------------------------------------------------------- streaming
+  # Alertas de anomalia em tempo real (Spark Structured Streaming). Precisa do perfil
+  # "ingestao" rodando (Kafka, Cassandra e Redis): suba os dois juntos.
+  streaming:
+    build:
+      context: .
+      dockerfile: pipeline/Dockerfile
+    image: plataforma-iot-pipeline:latest
+    profiles: ["streaming"]
+    command: ["bash", "-c", "cd /opt/app && exec spark-submit --master 'local[2]' --driver-memory 640m spark/streaming_alertas.py"]
+    environment:
+      <<: *app-env
+      PYTHONPATH: /opt/app
+      SPARK_CONF_DIR: /opt/app/spark/conf
+      STREAMING_CHECKPOINT: /opt/airflow/checkpoints
+      STREAMING_TRIGGER: 5 seconds
+    volumes:
+      - ./app:/opt/app
+      - streaming-checkpoints:/opt/airflow/checkpoints
+    mem_limit: 1200m
+    restart: unless-stopped
+
   # ------------------------------------------------------------------ painel
   painel:
     <<: *app
@@ -312,3 +347,4 @@ volumes:
   mongo-data:
   neo4j-data:
   airflow-db-data:
+  streaming-checkpoints:

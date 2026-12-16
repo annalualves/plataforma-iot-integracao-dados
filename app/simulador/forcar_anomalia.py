@@ -6,7 +6,10 @@ começa a anomalia como se fosse sorteada, com `anomalia_injetada` preenchido. C
 
 Uso (perfis ingestao e streaming no ar):
     docker compose run --rm ferramentas python -m simulador.forcar_anomalia --tipo pico --sensor S-L1-M01-TEMP
-    docker compose run --rm ferramentas python -m simulador.forcar_anomalia --tipo todos --maquina L2-M03 --esperar
+    docker compose run --rm ferramentas python -m simulador.forcar_anomalia --tipo todos --esperar
+
+Sem --maquina, escolhe uma máquina sem alertas nos últimos minutos: um sensor que já está
+com uma anomalia do mesmo tipo não gera alerta novo (o alerta em aberto não se repete).
 """
 from __future__ import annotations
 
@@ -38,6 +41,20 @@ def pedidos(catalogo: dict, tipo: str, sensor: str | None, maquina: str) -> dict
     if len(da_maquina) < len(ORDEM):
         raise SystemExit(f"máquina desconhecida ou com menos de {len(ORDEM)} sensores: {maquina}")
     return dict(zip(da_maquina, ORDEM))
+
+
+def maquina_livre(catalogo: dict, api_url: str = API_URL, minutos: int = 2) -> str:
+    """Uma máquina sem alertas recentes (pela API); a primeira do catálogo se a API não responder."""
+    import httpx
+
+    maquinas = sorted({s["maquina_id"] for s in catalogo["sensores"]})
+    try:
+        recentes = httpx.get(f"{api_url}/alertas/recentes", params={"minutos": minutos}, timeout=3).json()
+    except (httpx.HTTPError, ValueError):
+        return maquinas[0]
+    ocupadas = {a["maquina_id"] for a in recentes}
+    livres = [m for m in maquinas if m not in ocupadas]
+    return livres[0] if livres else min(maquinas, key=lambda m: sum(a["maquina_id"] == m for a in recentes))
 
 
 def enviar(pedido: dict[str, str]) -> None:
@@ -77,12 +94,14 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Força anomalias no simulador (demonstração)")
     p.add_argument("--tipo", required=True, choices=[*TIPOS_ANOMALIA, "todos"])
     p.add_argument("--sensor", help="sensor alvo (padrão: o primeiro da máquina)")
-    p.add_argument("--maquina", default="L1-M01", help="máquina alvo de --tipo todos")
+    p.add_argument("--maquina", help="máquina alvo (padrão: uma sem alertas recentes)")
     p.add_argument("--esperar", action="store_true", help="acompanha a API até os alertas aparecerem")
     p.add_argument("--limite", type=float, default=60, help="segundos de espera com --esperar")
     args = p.parse_args(argv)
 
-    pedido = pedidos(carregar_catalogo(), args.tipo, args.sensor, args.maquina)
+    catalogo = carregar_catalogo()
+    maquina = args.maquina or (None if args.sensor else maquina_livre(catalogo))
+    pedido = pedidos(catalogo, args.tipo, args.sensor, maquina)
     desde = datetime.now(timezone.utc)
     enviar(pedido)
     for sensor, tipo in pedido.items():

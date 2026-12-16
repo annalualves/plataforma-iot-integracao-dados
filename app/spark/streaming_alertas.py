@@ -238,13 +238,11 @@ def ler_kafka(spark):
 
 
 def main() -> int:
-    from comum.espera import aguardar
     from spark.sessao import criar_sessao
 
     spark = criar_sessao("streaming_alertas")
     spark.conf.set("spark.sql.streaming.stateStore.stateSchemaCheck", "true")
-    destinos = Destinos()
-    aguardar("kafka", lambda: _topico_existe(config.TOPICO_LEITURAS))
+    destinos = Destinos()   # espera Redis e Cassandra; o Kafka, o próprio Spark espera
 
     leituras = leituras_validas(ler_kafka(spark))
     q_alertas = (montar_alertas(leituras).writeStream.queryName("alertas")
@@ -276,13 +274,10 @@ def main() -> int:
     return 0
 
 
-def _topico_existe(topico: str) -> bool:
-    from confluent_kafka.admin import AdminClient
-
-    if topico not in AdminClient({"bootstrap.servers": config.KAFKA_BOOTSTRAP}).list_topics(timeout=10).topics:
-        raise RuntimeError(f"tópico {topico} ainda não existe")
-    return True
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    # Importa este arquivo pelo nome do módulo: assim as funções enviadas aos workers Python
+    # do Spark (detectar) são serializadas por referência a spark.streaming_alertas, que o
+    # worker consegue importar. Rodando direto de __main__, o worker não as encontraria.
+    from spark.streaming_alertas import main as principal
+
+    sys.exit(principal())

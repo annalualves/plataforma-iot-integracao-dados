@@ -44,3 +44,13 @@ def ler_tabela(bucket: str, tabela: str, dt: str | None = None):
     if dt and "dt" not in df.columns:
         df["dt"] = dt
     return df
+
+
+def gravar_tabela(bucket: str, tabela: str, dt: str, df) -> str:
+    """Grava um DataFrame pequeno do pandas como a partição dt da tabela (substitui a anterior)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    caminho = f"{bucket}/{tabela}/dt={dt}/dados.parquet"
+    pq.write_table(pa.Table.from_pandas(df, preserve_index=False), caminho, filesystem=sistema_arquivos())
+    return caminho

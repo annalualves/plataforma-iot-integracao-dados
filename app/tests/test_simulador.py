@@ -76,3 +76,46 @@ def test_validar_leitura_aponta_problemas():
     assert "tipo inválido em sensor_id" in problemas
     assert "status inválido" in problemas
     assert "ts não é ISO 8601" in problemas
+
+
+# ------------------------------------------------------- anomalia forçada (Entrega 3)
+def test_forcar_anomalia_comeca_na_proxima_leitura():
+    from datetime import datetime, timezone
+
+    from comum.catalogo import carregar_catalogo
+    from simulador.gerador import GeradorLeituras
+
+    sensores = carregar_catalogo()["sensores"]
+    g = GeradorLeituras(sensores, seed=1, prob_anomalia=0.0)
+    alvo = sensores[0]["id"]
+    g.forcar(alvo, "travado")
+    agora = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    leituras = [next(l for l in g.rodada(agora) if l["sensor_id"] == alvo) for _ in range(10)]
+    assert all(l["anomalia_injetada"] == "travado" for l in leituras)
+    assert len({l["valor"] for l in leituras}) == 1
+
+    g.forcar(alvo, "ausente")
+    assert all(l["sensor_id"] != alvo for l in g.rodada(agora))
+
+
+def test_forcar_anomalia_rejeita_tipo_e_sensor_desconhecidos():
+    import pytest
+
+    from comum.catalogo import carregar_catalogo
+    from simulador.gerador import GeradorLeituras
+
+    g = GeradorLeituras(carregar_catalogo()["sensores"], prob_anomalia=0.0)
+    with pytest.raises(ValueError):
+        g.forcar("S-L1-M01-TEMP", "explosao")
+    with pytest.raises(KeyError):
+        g.forcar("S-NAO-EXISTE", "pico")
+
+
+def test_pedidos_de_anomalia_todos_usa_um_sensor_por_tipo():
+    from comum.catalogo import carregar_catalogo
+    from simulador.forcar_anomalia import ORDEM, pedidos
+
+    pedido = pedidos(carregar_catalogo(), "todos", None, "L2-M03")
+    assert sorted(pedido.values()) == sorted(ORDEM)
+    assert all(s.startswith("S-L2-M03-") for s in pedido)
+    assert pedidos(carregar_catalogo(), "pico", "S-L1-M02-PRES", "L1-M01") == {"S-L1-M02-PRES": "pico"}

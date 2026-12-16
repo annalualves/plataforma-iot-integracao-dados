@@ -10,6 +10,9 @@ Com probabilidade `prob_anomalia` por leitura, começa uma anomalia:
 
 O campo `anomalia_injetada` registra o tipo da anomalia (ou null). Ele é o
 "gabarito" para avaliar, na Entrega 3, se a detecção de anomalias funciona.
+
+`forcar(sensor_id, tipo)` começa uma anomalia na hora, para demonstrações
+(veja simulador/forcar_anomalia.py).
 """
 from __future__ import annotations
 
@@ -47,9 +50,18 @@ class GeradorLeituras:
         self.rng = random.Random(seed)
         self.prob_anomalia = prob_anomalia
         self.estado = {s["id"]: EstadoSensor(valor=s["media"]) for s in sensores}
+        self._por_id = {s["id"]: s for s in sensores}
 
-    def _iniciar_anomalia(self, sensor: dict, est: EstadoSensor) -> None:
-        est.anomalia = self.rng.choice(TIPOS_ANOMALIA)
+    def forcar(self, sensor_id: str, tipo: str) -> None:
+        """Começa agora uma anomalia do tipo pedido no sensor (substitui a que estiver em curso)."""
+        if tipo not in TIPOS_ANOMALIA:
+            raise ValueError(f"anomalia desconhecida: {tipo}")
+        if sensor_id not in self._por_id:
+            raise KeyError(sensor_id)
+        self._iniciar_anomalia(self._por_id[sensor_id], self.estado[sensor_id], tipo)
+
+    def _iniciar_anomalia(self, sensor: dict, est: EstadoSensor, tipo: str | None = None) -> None:
+        est.anomalia = tipo or self.rng.choice(TIPOS_ANOMALIA)
         if est.anomalia == "pico":
             est.restantes = 1
         elif est.anomalia in ("travado", "ausente"):

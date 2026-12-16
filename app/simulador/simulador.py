@@ -9,6 +9,10 @@ Parâmetros principais:
     --prob-anomalia   chance de começar uma anomalia, por leitura (0.01 = 1%)
     --seed            semente aleatória; a mesma semente gera a mesma sequência
     --duracao         segundos de execução (0 = infinito)
+
+A cada rodada, o simulador lê os pedidos de anomalia forçada do Redis (hash
+simulador:forcar, campo = sensor, valor = tipo), gravados por simulador/forcar_anomalia.py.
+Sem Redis, segue sem essa função.
 """
 from __future__ import annotations
 
@@ -26,6 +30,32 @@ from simulador.gerador import GeradorLeituras
 
 log = get_logger("simulador")
 parar = False
+CHAVE_FORCAR = "simulador:forcar"
+
+
+class PedidosForcados:
+    """Lê do Redis, a cada rodada, as anomalias pedidas por forcar_anomalia.py."""
+
+    def __init__(self):
+        self.redis = None
+        self.proxima_tentativa = 0.0
+
+    def ler(self) -> dict[str, str]:
+        if time.monotonic() < self.proxima_tentativa:
+            return {}
+        try:
+            if self.redis is None:
+                import redis
+
+                self.redis = redis.Redis(host=config.REDIS_HOST, decode_responses=True,
+                                         socket_timeout=0.2, socket_connect_timeout=0.2)
+            pipe = self.redis.pipeline()
+            pipe.hgetall(CHAVE_FORCAR)
+            pipe.delete(CHAVE_FORCAR)
+            return pipe.execute()[0]
+        except Exception:  # noqa: BLE001 - Redis é opcional para o simulador
+            self.redis, self.proxima_tentativa = None, time.monotonic() + 30
+            return {}
 
 
 def _tratar_sinal(*_):
@@ -79,9 +109,16 @@ def main(argv: list[str] | None = None) -> int:
     inicio = time.monotonic()
     ultimo_resumo = inicio
     enviadas = anomalias = 0
+    pedidos = PedidosForcados() if args.saida == "kafka" else None
 
     while not parar:
         t0 = time.monotonic()
+        for sensor_id, tipo in (pedidos.ler() if pedidos else {}).items():
+            try:
+                gerador.forcar(sensor_id, tipo)
+                log.info("anomalia forcada", extra={"dados": {"sensor_id": sensor_id, "anomalia": tipo}})
+            except (KeyError, ValueError) as erro:
+                log.warning("pedido de anomalia ignorado", extra={"dados": {"sensor_id": sensor_id, "erro": str(erro)}})
         for leitura in gerador.rodada(datetime.now(timezone.utc)):
             if leitura["anomalia_injetada"]:
                 anomalias += 1

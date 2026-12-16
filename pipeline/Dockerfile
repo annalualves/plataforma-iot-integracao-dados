@@ -21,6 +21,19 @@ RUN JARS=$(python -c "import os, pyspark; print(os.path.join(os.path.dirname(pys
     && curl -fsSL -o "$JARS/aws-java-sdk-bundle-1.12.262.jar" \
        https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bundle/1.12.262/aws-java-sdk-bundle-1.12.262.jar
 
+# Conector Kafka do Spark Structured Streaming (Entrega 3), com as versões de
+# kafka-clients e commons-pool2 que o Spark 3.5.9 declara como dependência.
+RUN JARS=$(python -c "import os, pyspark; print(os.path.join(os.path.dirname(pyspark.__file__), 'jars'))") \
+    && M=https://repo1.maven.org/maven2 \
+    && curl -fsSL -o "$JARS/spark-sql-kafka-0-10_2.12-3.5.9.jar" \
+       $M/org/apache/spark/spark-sql-kafka-0-10_2.12/3.5.9/spark-sql-kafka-0-10_2.12-3.5.9.jar \
+    && curl -fsSL -o "$JARS/spark-token-provider-kafka-0-10_2.12-3.5.9.jar" \
+       $M/org/apache/spark/spark-token-provider-kafka-0-10_2.12/3.5.9/spark-token-provider-kafka-0-10_2.12-3.5.9.jar \
+    && curl -fsSL -o "$JARS/kafka-clients-3.4.1.jar" \
+       $M/org/apache/kafka/kafka-clients/3.4.1/kafka-clients-3.4.1.jar \
+    && curl -fsSL -o "$JARS/commons-pool2-2.11.1.jar" \
+       $M/org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar
+
 COPY --chown=airflow:root app /opt/app
 COPY --chown=airflow:root dags /opt/airflow/dags
 ENV PYTHONPATH=/opt/app \

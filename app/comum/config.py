@@ -9,6 +9,7 @@ def _env(nome: str, padrao: str) -> str:
 
 KAFKA_BOOTSTRAP = _env("KAFKA_BOOTSTRAP", "localhost:29092")
 TOPICO_LEITURAS = _env("TOPICO_LEITURAS", "sensores.leituras")
+TOPICO_ALERTAS = _env("TOPICO_ALERTAS", "alertas.anomalias")
 
 S3_ENDPOINT = _env("S3_ENDPOINT", "http://localhost:9000")
 S3_ACCESS_KEY = _env("S3_ACCESS_KEY", "rustfsadmin")

@@ -12,6 +12,7 @@ name: plataforma-iot
 x-app-env: &app-env
   KAFKA_BOOTSTRAP: kafka:9092
   TOPICO_LEITURAS: sensores.leituras
+  TOPICO_ALERTAS: alertas.anomalias
   S3_ENDPOINT: http://rustfs:9000
   S3_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
   S3_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin123}

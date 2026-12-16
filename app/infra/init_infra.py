@@ -1,7 +1,7 @@
 """Prepara a infraestrutura da ingestão. Pode rodar várias vezes sem problema.
 
 1. RustFS: cria os buckets bronze, silver e gold
-2. Kafka: cria o tópico sensores.leituras (3 partições, retenção de 24 h)
+2. Kafka: cria os tópicos sensores.leituras (3 partições, 24 h) e alertas.anomalias (1 partição, 7 dias)
 3. Cassandra: cria o keyspace e as tabelas (infra/schema_cassandra.cql)
 """
 from __future__ import annotations
@@ -31,19 +31,30 @@ def criar_buckets() -> None:
             log.info("bucket criado", extra={"dados": {"bucket": bucket}})
 
 
-def criar_topico() -> None:
+# tópico: (partições, retenção em horas)
+TOPICOS = {
+    config.TOPICO_LEITURAS: (3, 24),
+    config.TOPICO_ALERTAS: (1, 7 * 24),   # poucos eventos; guardados por uma semana
+}
+
+
+def criar_topicos() -> None:
     from confluent_kafka.admin import AdminClient, NewTopic
 
     admin = AdminClient({"bootstrap.servers": config.KAFKA_BOOTSTRAP})
-    topicos = aguardar("kafka", lambda: admin.list_topics(timeout=10).topics)
-    if config.TOPICO_LEITURAS in topicos:
-        log.info("topico ja existe", extra={"dados": {"topico": config.TOPICO_LEITURAS}})
+    existentes = aguardar("kafka", lambda: admin.list_topics(timeout=10).topics)
+    novos = []
+    for topico, (particoes, horas) in TOPICOS.items():
+        if topico in existentes:
+            log.info("topico ja existe", extra={"dados": {"topico": topico}})
+        else:
+            novos.append(NewTopic(topico, num_partitions=particoes, replication_factor=1,
+                                  config={"retention.ms": str(horas * 3600 * 1000)}))
+    if not novos:
         return
-    novo = NewTopic(config.TOPICO_LEITURAS, num_partitions=3, replication_factor=1,
-                    config={"retention.ms": str(24 * 3600 * 1000)})
-    for topico, futuro in admin.create_topics([novo]).items():
+    for topico, futuro in admin.create_topics(novos).items():
         futuro.result()
-        log.info("topico criado", extra={"dados": {"topico": topico, "particoes": 3}})
+        log.info("topico criado", extra={"dados": {"topico": topico, "particoes": TOPICOS[topico][0]}})
 
 
 def comandos_cql(texto: str) -> list[str]:
@@ -70,7 +81,7 @@ def criar_schema_cassandra() -> None:
 
 def main() -> int:
     criar_buckets()
-    criar_topico()
+    criar_topicos()
     criar_schema_cassandra()
     log.info("infraestrutura pronta")
     return 0

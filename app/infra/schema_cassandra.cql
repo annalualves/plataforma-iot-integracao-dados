@@ -59,3 +59,21 @@ CREATE TABLE IF NOT EXISTS iot.leituras_fora_do_normal_por_linha (
     PRIMARY KEY ((linha_id, dia), ts, sensor_id)
 ) WITH CLUSTERING ORDER BY (ts DESC, sensor_id ASC)
   AND default_time_to_live = 7776000;
+
+-- Pergunta: "quais alertas de anomalia a linha X teve no dia Y?" (Entrega 3)
+-- Gravada pelo job de streaming. A chave (ts_inicio, sensor_id, anomalia) torna a
+-- gravação idempotente: um micro-lote reprocessado sobrescreve o mesmo alerta.
+CREATE TABLE IF NOT EXISTS iot.alertas_por_linha (
+    linha_id    text,
+    dia         date,
+    ts_inicio   timestamp,
+    sensor_id   text,
+    anomalia    text,
+    maquina_id  text,
+    tipo        text,
+    valor       double,
+    detalhe     text,
+    detectado_em timestamp,
+    PRIMARY KEY ((linha_id, dia), ts_inicio, sensor_id, anomalia)
+) WITH CLUSTERING ORDER BY (ts_inicio DESC, sensor_id ASC, anomalia ASC)
+  AND default_time_to_live = 7776000;

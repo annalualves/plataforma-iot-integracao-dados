@@ -9,9 +9,12 @@ NoSQL mais adequado.
 
 - **Entrega 1 — Fundação:** infraestrutura Docker, simulador de sensores, modelagem NoSQL e
   ingestão para a camada Bronze.
-- **Entrega 2 — Pipeline** (este estado do repositório): jobs Spark Bronze → Silver → Gold, DAG do
-  Airflow versionada em `dags/` e dashboard Streamlit sobre a Gold.
-  [Evidências](#evidências-da-entrega-2).
+- **Entrega 2 — Pipeline:** jobs Spark Bronze → Silver → Gold, DAG do Airflow versionada em
+  `dags/` e dashboard Streamlit sobre a Gold. [Evidências](#evidências-da-entrega-2).
+- **Entrega 3 — Integração final** (este estado do repositório): streaming com Spark Structured
+  Streaming que detecta anomalias e emite alertas, API da plataforma (FastAPI), avaliação dos
+  alertas contra o gabarito do simulador, relatório de qualidade dos dados e testes ponta a ponta.
+  [Como rodar](#4-ligar-o-streaming-de-alertas-e-a-api).
 
 ```mermaid
 flowchart LR
@@ -27,7 +30,13 @@ flowchart LR
     AF["Airflow<br/>DAG pipeline_medalhao"] -->|"spark-submit"| SP["Spark<br/>Bronze → Silver → Gold"]
     B --> SP
     SP -->|"Parquet"| SG[("RustFS<br/>silver · gold")]
+    K --> ST["Spark Structured Streaming<br/>alertas de anomalia"]
+    ST -->|"tópico alertas.anomalias"| K
+    ST -->|"alertas recentes"| R
+    ST -->|"histórico de alertas"| CA
+    R & CA & M & N & SG --> API["API FastAPI"]
     SG --> PN["Painel Streamlit"]
+    API --> PN
 ```
 
 Detalhes em [docs/arquitetura.md](docs/arquitetura.md), modelagem em
@@ -50,6 +59,10 @@ O ambiente completo não cabe em 8 GB de RAM. Por isso os serviços estão em **
 | `catalogo` | MongoDB, Neo4j, Mongo Express, carga do catálogo | ~1,5 GB |
 | `pipeline` | RustFS, Airflow (com Spark local), PostgreSQL do Airflow | ~1,5 GB parado, ~2,2 GB rodando um job |
 | `painel` | RustFS, dashboard Streamlit | ~0,4 GB |
+| `streaming` | job Spark de alertas (sobe **junto** com `ingestao`) | +1,1 GB (medido: `ingestao` + `streaming` ≈ 3 GB) |
+
+A API (porta 8000) sobe com `ingestao` e com `catalogo`. Ela responde com o que estiver no ar e
+devolve 503 para os bancos de outro perfil.
 
 **Num PC de 8 GB, suba um perfil de cada vez.** Feche navegadores com muitas abas enquanto o
 ambiente roda. Com 16 GB, `ingestao` + `pipeline` + `painel` rodam juntos.
@@ -70,8 +83,9 @@ cd "C:\Users\annal\Integração de dados\plataforma-iot"
 docker compose --profile ingestao --profile pipeline build simulador airflow
 ```
 
-São duas imagens: `plataforma-iot-app` (Python da ingestão, das cargas e do painel) e
-`plataforma-iot-pipeline` (Airflow + Java + PySpark, ~3 GB). A primeira construção leva alguns minutos.
+São duas imagens: `plataforma-iot-app` (Python da ingestão, das cargas, da API e do painel) e
+`plataforma-iot-pipeline` (Airflow + Java + PySpark + conector Kafka do Spark, ~3 GB), usada também
+pelo streaming. A primeira construção leva alguns minutos.
 
 ### 2. Subir a ingestão
 
@@ -108,7 +122,53 @@ Telas no navegador:
 | http://localhost:9001 | Console do RustFS (arquivos da Bronze) | `rustfsadmin` / `rustfsadmin123` |
 | http://localhost:8080 | Console do Kafka (tópico e mensagens) | — |
 
-### 4. Trocar para o catálogo
+### 4. Ligar o streaming de alertas e a API
+
+Com a ingestão no ar:
+
+```powershell
+docker compose --profile ingestao --profile streaming up -d
+```
+
+O job `streaming` leva cerca de 30 segundos para começar. Ele lê o Kafka em micro-lotes de 5 s,
+guarda o estado de cada sensor e detecta quatro tipos de anomalia: **pico**, **travado**,
+**deriva** e **ausente** (regras em [docs/arquitetura.md](docs/arquitetura.md#streaming-de-alertas-entrega-3)).
+Cada alerta vai para o tópico `alertas.anomalias`, o Redis, o Cassandra e a Bronze.
+
+```powershell
+docker compose logs -f streaming                     # "alertas gravados" a cada lote com alerta
+```
+
+O simulador sorteia anomalias o tempo todo, então os alertas aparecem sozinhos. Para forçar um
+de cada tipo e medir quanto tempo cada um leva para aparecer na API:
+
+```powershell
+docker compose run --rm ferramentas python -m simulador.forcar_anomalia --tipo todos --esperar
+```
+
+```
+pedido enviado: pico     em S-L2-M03-TEMP
+...
+  pico     S-L2-M03-TEMP    detectado em 4.4 s
+  travado  S-L2-M03-VIBR    detectado em 9.4 s
+  deriva   S-L2-M03-PRES    detectado em 14.5 s
+  ausente  S-L2-M03-UMID    detectado em 19.6 s
+```
+
+A API fica em http://localhost:8000/docs, com todos os endpoints testáveis pelo navegador.
+Alguns exemplos:
+
+| Endpoint | O que responde |
+|---|---|
+| `GET /saude` | quais bancos estão no ar |
+| `GET /alertas/recentes?minutos=5` | alertas dos últimos minutos (Redis) |
+| `GET /alertas?linha=L1` | alertas da linha no dia (Cassandra) |
+| `GET /sensores/S-L1-M01-TEMP/ultimo` | último valor do sensor (Redis) |
+| `GET /sensores/S-L1-M01-TEMP/leituras?limite=100` | leituras do dia (Cassandra) |
+| `GET /maquinas/L1-M01`, `GET /pecas/P-001/impacto` | catálogo e impacto (perfil `catalogo`) |
+| `GET /gold/avaliacao_alertas` | recall e precisão da detecção (depois da DAG) |
+
+### 5. Trocar para o catálogo
 
 ```powershell
 docker compose --profile ingestao stop
@@ -129,7 +189,7 @@ docker compose run --rm ferramentas python -m consultas.consultas_exemplo --banc
 
 No Neo4j Browser, rode `MATCH (n) RETURN n` para ver o grafo inteiro.
 
-### 5. Rodar o pipeline (Bronze → Silver → Gold)
+### 6. Rodar o pipeline (Bronze → Silver → Gold)
 
 Deixe a ingestão rodar alguns minutos antes, para a Bronze ter dados do dia. Depois:
 
@@ -146,19 +206,26 @@ O Airflow leva cerca de 30 segundos para subir. Abra http://localhost:8082 (sem 
 docker compose exec airflow airflow dags trigger pipeline_medalhao
 ```
 
-A execução leva cerca de 25 segundos e tem 5 tarefas: `aguardar_bronze` → `bronze_para_silver`
-(Spark) → `verificar_silver` → `silver_para_gold` (Spark) → `verificar_gold`. As contagens de cada
+A execução leva menos de 1 minuto e tem 7 tarefas: `aguardar_bronze` → `bronze_para_silver`
+(Spark) → `verificar_silver` → `silver_para_gold` (Spark) → `verificar_gold` → `avaliar_alertas`
+(Spark), além de `verificar_qualidade`, que roda depois de `verificar_silver`. As contagens de cada
 etapa aparecem no log das tarefas.
+
+- `verificar_qualidade` checa a Silver do dia (completude, faixas físicas, integridade com o
+  catálogo, coerência do status, quarentena, atualidade) e grava o resultado em `gold/qualidade_dados`.
+- `avaliar_alertas` compara os alertas do streaming com as anomalias injetadas pelo simulador e grava
+  recall, precisão e atraso por tipo em `gold/avaliacao_alertas`. Se o streaming não rodou no dia,
+  termina sem erro.
 
 Para processar outro dia: **Trigger** com a configuração `{"dt": "2026-12-08"}`. Os dias são em UTC.
 Rodar de novo não duplica nada: cada job sobrescreve só a partição do dia.
 
 Os dados ficam no RustFS (http://localhost:9001), nos buckets `silver` (`leituras`, `quarentena`)
 e `gold` (`metricas_sensor_hora`, `resumo_linha_hora`, `saude_maquina_dia`,
-`anomalias_injetadas_hora`). As tabelas estão descritas em
+`anomalias_injetadas_hora`, `avaliacao_alertas`, `qualidade_dados`). As tabelas estão descritas em
 [docs/modelagem-nosql.md](docs/modelagem-nosql.md#silver-e-gold-entrega-2).
 
-### 6. Abrir o dashboard
+### 7. Abrir o dashboard
 
 ```powershell
 docker compose --profile pipeline stop        # num PC de 8 GB
@@ -169,25 +236,39 @@ Abra http://localhost:8501. O painel lê a Gold e mostra, para o dia escolhido: 
 gerais, leituras por status ao longo do dia, disponibilidade de cada sensor por hora, ranking de
 saúde das máquinas, anomalias injetadas e métricas detalhadas por sensor.
 
+A página **Alertas** (menu lateral) lê tudo pela API: alertas recentes, histórico do dia por
+linha, qualidade da detecção e qualidade dos dados. Ela precisa da API no ar (perfil `ingestao`);
+sem a API, mostra um aviso.
+
 | Endereço | O que é | Login |
 |---|---|---|
 | http://localhost:8082 | Airflow (DAG `pipeline_medalhao`) | — |
-| http://localhost:8501 | Dashboard da Gold | — |
+| http://localhost:8501 | Dashboard da Gold e página de alertas | — |
+| http://localhost:8000/docs | API da plataforma | — |
 
-### 7. Parar tudo
+### 8. Parar tudo
 
 ```powershell
-$perfis = "--profile", "ingestao", "--profile", "catalogo", "--profile", "pipeline", "--profile", "painel"
+$perfis = "--profile", "ingestao", "--profile", "catalogo", "--profile", "pipeline", "--profile", "painel", "--profile", "streaming"
 docker compose @perfis stop     # para, mantendo os dados
 docker compose @perfis down     # remove os containers, mantém os dados
 docker compose @perfis down -v  # apaga TUDO, inclusive os dados
 ```
 
-### 8. Rodar os testes
+### 9. Rodar os testes
 
 ```powershell
 docker compose run --rm --no-deps ferramentas pytest -q                                   # sem os testes do Spark
 docker compose --profile pipeline run --rm --no-deps airflow bash -c "cd /opt/app && pytest -q"  # todos, inclusive Spark
+```
+
+Os testes cobrem as regras de detecção (com o simulador como gabarito), o job de streaming com
+estado (fonte de arquivos e `availableNow`), a avaliação dos alertas, as verificações de
+qualidade, a API (com bancos falsos) e a página de alertas. O teste **ponta a ponta** força
+anomalias no simulador e espera os alertas na API. Ele precisa de `ingestao` + `streaming` no ar:
+
+```powershell
+docker compose run --rm -e E2E=1 ferramentas pytest -q tests/test_ponta_a_ponta.py
 ```
 
 ## Evidências da Entrega 2
@@ -249,11 +330,13 @@ plataforma-iot/
 ├── docker-compose.yml          serviços, perfis e limites de memória
 ├── app/                        código Python (vira a imagem plataforma-iot-app)
 │   ├── catalogo/               fabrica.json e o script que o gera
-│   ├── simulador/              gerador de leituras e envio ao Kafka
+│   ├── simulador/              gerador de leituras, envio ao Kafka e anomalias forçadas
 │   ├── ingestao/               consumidor e regras da camada Bronze
-│   ├── infra/                  criação de buckets, tópico, schema do Cassandra e cargas
-│   ├── spark/                  jobs Spark (Bronze → Silver → Gold) e verificações de qualidade
-│   ├── painel/                 dashboard Streamlit da Gold
+│   ├── infra/                  criação de buckets, tópicos, schema do Cassandra e cargas
+│   ├── streaming/              regras de detecção de anomalias (Python puro)
+│   ├── spark/                  jobs Spark (lote e streaming), avaliação dos alertas e verificações
+│   ├── api/                    API da plataforma (FastAPI)
+│   ├── painel/                 dashboard Streamlit da Gold e página de alertas
 │   ├── consultas/              consultas de exemplo e verificação da Bronze
 │   ├── comum/                  configuração, logs em JSON, schema das mensagens, leitura do lake
 │   └── tests/                  testes automatizados (pytest)
@@ -263,11 +346,7 @@ plataforma-iot/
 │   ├── arquitetura.md
 │   ├── modelagem-nosql.md
 │   ├── runbook.md              operação e solução de problemas
-│   ├── adr/                    registros de decisão de arquitetura
+│   ├── adr/                    registros de decisão de arquitetura (0001 a 0009)
 │   └── evidencias/             prints das entregas
 └── logs/                       saídas de comandos para análise (fora do Git)
 ```
-
-## Próxima entrega
-
-- **Entrega 3 — Integração final:** pipeline de streaming, alertas de anomalias, testes de qualidade e demonstração.

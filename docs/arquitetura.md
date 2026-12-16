@@ -34,8 +34,21 @@ flowchart LR
         SP -->|"Parquet"| SG[("RustFS<br/>silver · gold")]
         SG --> PN["Painel Streamlit"]
     end
-    subgraph "Próxima entrega"
-        K -.-> ST["Streaming<br/>alertas"]
+    subgraph "Streaming (Entrega 3)"
+        K --> ST["Spark Structured Streaming<br/>estado por sensor<br/>micro-lotes de 5 s"]
+        ST -->|"alertas.anomalias"| K2[("Kafka")]
+        ST -->|"alertas recentes"| R
+        ST -->|"histórico"| CA
+        ST -->|"bronze/alertas"| B
+    end
+    subgraph "Consumo (Entrega 3)"
+        API["API FastAPI<br/>:8000"]
+        R --> API
+        CA --> API
+        M --> API
+        N --> API
+        SG --> API
+        API --> PN
     end
 ```
 
@@ -119,6 +132,72 @@ mesmo resultado. O Spark roda em modo local dentro do container do Airflow
 
 O painel (`app/painel/painel.py`) lê a Gold com pyarrow, sem Spark.
 
+Na Entrega 3, a DAG ganhou duas tarefas:
+
+```mermaid
+flowchart LR
+    C["verificar_silver"] --> Q["verificar_qualidade"]
+    E["verificar_gold"] --> F["avaliar_alertas<br/>(Spark)"]
+```
+
+6. **verificar_qualidade** gera o relatório de qualidade da Silver (completude ≥ 90%,
+   unicidade, faixa física por tipo, integridade com o catálogo, coerência do status,
+   quarentena ≤ 1% e, no dia corrente, atualidade < 2 h) em `gold/qualidade_dados`. Falha se
+   alguma checagem de severidade "erro" falhar.
+7. **avaliar_alertas** compara os alertas do streaming (`bronze/alertas`) com o gabarito da
+   Silver e grava recall, precisão e atraso por tipo em `gold/avaliacao_alertas`. Sem alertas
+   no dia (perfil `streaming` desligado), termina sem erro.
+
+## Streaming de alertas (Entrega 3)
+
+```mermaid
+flowchart LR
+    K[("Kafka<br/>sensores.leituras")] --> P["parse e validação<br/>(mesmas regras da Silver)"]
+    P --> E["applyInPandasWithState<br/>por sensor_id<br/>timeout por tempo de evento"]
+    P --> J["janela de 1 min<br/>por linha e status"]
+    E --> FA["foreachBatch"]
+    FA --> KA[("Kafka<br/>alertas.anomalias")]
+    FA --> RA[("Redis<br/>alertas:recentes")]
+    FA --> CA[("Cassandra<br/>alertas_por_linha")]
+    FA --> BA[("RustFS<br/>bronze/alertas")]
+    J --> RJ[("Redis<br/>streaming:linha:*")]
+```
+
+O job `app/spark/streaming_alertas.py` roda no perfil `streaming`, ao lado da `ingestao`. Ele lê
+o mesmo tópico que o consumidor da Bronze, com outro grupo de consumo, então um não atrasa o
+outro.
+
+1. Cada mensagem é validada com o mesmo schema e as mesmas regras da Silver. Mensagens
+   inválidas são descartadas aqui (a quarentena é feita no lote).
+2. As leituras são agrupadas por `sensor_id`. Para cada sensor, o estado guarda as últimas
+   leituras e os alertas em aberto, e as regras de `app/streaming/regras.py` decidem se há
+   anomalia:
+
+   | Anomalia | Regra |
+   |---|---|
+   | `pico` | valor ≥ limite de erro e ≥ 4 desvios acima da média das 5 leituras anteriores |
+   | `travado` | 8 leituras iguais seguidas |
+   | `deriva` | 10 leituras subindo, subida ≥ 1 desvio, incrementos regulares (CV ≤ 0,5) |
+   | `ausente` | mais de 8 s sem leitura, pelo tempo dos eventos (marca d'água de 5 s) |
+
+3. Um alerta aberto não se repete até a condição sumir.
+4. Cada micro-lote grava os alertas no Kafka, no Redis, no Cassandra e (a cada minuto) no
+   RustFS. Uma segunda consulta conta as leituras por linha, status e minuto no Redis.
+5. O checkpoint (volume `streaming-checkpoints`) guarda os offsets e o estado dos sensores: o
+   job retoma de onde parou.
+
+A [ADR 0008](adr/0008-streaming-com-estado-por-sensor.md) registra as decisões e as
+alternativas.
+
+## API (Entrega 3)
+
+`app/api/` expõe os dados por HTTP (FastAPI, porta 8000, documentação em `/docs`). Cada rota
+lê o banco que atende àquele padrão de acesso. Um banco fora do ar dá 503 com o perfil a subir;
+um id fora do catálogo dá 404. Ver a [ADR 0009](adr/0009-api-da-plataforma.md) e a lista de
+endpoints em [modelagem-nosql.md](modelagem-nosql.md#padrões-de-acesso).
+
+A página "Alertas" do painel (`app/painel/pages/1_Alertas.py`) consome só a API.
+
 ## Serviços e portas
 
 | Serviço | Perfil | Porta(s) | Limite de memória |
@@ -136,8 +215,12 @@ O painel (`app/painel/painel.py`) lê a Gold com pyarrow, sem Spark.
 | airflow (com Spark local) | pipeline | 8082 | 2,5 GB |
 | airflow-db (PostgreSQL) | pipeline | — | 256 MB |
 | painel (Streamlit) | painel | 8501 | 384 MB |
+| api (FastAPI) | ingestao, catalogo | 8000 | 256 MB |
+| streaming (Spark Structured Streaming) | streaming | — | 1,4 GB |
 
-O `rustfs` faz parte dos perfis `ingestao`, `pipeline` e `painel`.
+O `rustfs` faz parte dos perfis `ingestao`, `pipeline` e `painel`. O perfil `streaming` sobe
+junto com o `ingestao` (precisa do Kafka, do Redis, do Cassandra e do RustFS). Medido com
+`docker stats`, `ingestao` + `streaming` + API usam ~3 GB.
 
 Ver [ADR 0005](adr/0005-perfis-e-limites-de-memoria.md).
 
@@ -146,8 +229,13 @@ Ver [ADR 0005](adr/0005-perfis-e-limites-de-memoria.md).
 - Todos os serviços Python escrevem **logs estruturados em JSON** (`app/comum/log.py`), com campos
   como `mensagens`, `validas`, `invalidas`, `duracao_ms` e offsets por partição.
 - O consumidor mantém **métricas** no Redis (`metricas:consumidor_bronze`): mensagens, inválidas e lotes.
-- O Redis registra quando cada sensor foi visto pela última vez (`sensores:ultimo_visto`), base
-  para o alerta de sensor parado na Entrega 3.
+- O Redis registra quando cada sensor foi visto pela última vez (`sensores:ultimo_visto`).
+- O streaming registra em JSON cada micro-lote com alertas (quantidade por tipo) e, a cada
+  minuto, o progresso das consultas (linhas por segundo, duração do lote, marca d'água). Também
+  mantém contadores em `metricas:streaming_alertas` no Redis.
+- `GET /saude` na API mostra quais bancos respondem.
+- A qualidade dos dados e a qualidade da detecção ficam registradas por dia na Gold
+  (`qualidade_dados`, `avaliacao_alertas`) e aparecem no painel.
 - Os jobs Spark e as verificações registram em JSON as contagens de cada etapa (lidas da Bronze,
   válidas, quarentena, duplicatas removidas, linhas por tabela da Gold). Esses logs aparecem nas
   tarefas da DAG, na interface do Airflow.

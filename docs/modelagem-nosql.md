@@ -16,6 +16,22 @@ melhor. A escolha partiu das perguntas que o sistema precisa responder.
 | 7 | Quais sensores pararam de enviar? | contínua | Redis |
 | 8 | Se a peça P falhar, quais máquinas são afetadas em sequência? | baixa, consulta de caminho | Neo4j |
 | 9 | Histórico completo para análise e reprocessamento | em lote | RustFS (Bronze) |
+| 10 | Quais anomalias foram detectadas nos últimos minutos? | contínua, baixa latência | Redis |
+| 11 | Quais alertas a linha L teve no dia D? | média | Cassandra |
+| 12 | A detecção está acertando? A qualidade dos dados está boa? | diária | RustFS (Gold) |
+
+As perguntas são respondidas pela API (`app/api/`, ver [ADR 0009](adr/0009-api-da-plataforma.md)):
+
+| Endpoint | Perguntas |
+|---|---|
+| `GET /maquinas/{id}` | 1 |
+| `GET /pecas/{id}/impacto`, `GET /maquinas/{id}/impacto` | 2, 8 |
+| `GET /sensores/{id}/leituras?dia=` | 3 |
+| `GET /sensores/{id}/ultimo` | 6 |
+| `GET /sensores/parados?segundos=` | 7 |
+| `GET /alertas/recentes?minutos=` | 10 |
+| `GET /alertas?linha=&dia=` | 11 |
+| `GET /gold/{tabela}?dia=` | 12 e as tabelas da Gold |
 
 ## MongoDB — catálogo de máquinas e sensores
 
@@ -57,13 +73,17 @@ Keyspace `iot`. Schema em `app/infra/schema_cassandra.cql`.
 | `leituras_por_sensor` | `(sensor_id, dia)` | `ts DESC` | pergunta 3 |
 | `leituras_por_maquina` | `(maquina_id, dia)` | `ts DESC, sensor_id` | pergunta 4 |
 | `leituras_fora_do_normal_por_linha` | `(linha_id, dia)` | `ts DESC, sensor_id` | pergunta 5 |
+| `alertas_por_linha` | `(linha_id, dia)` | `ts_inicio DESC, sensor_id, anomalia` | pergunta 11 |
 
 - **Modelagem orientada a consultas:** uma tabela por pergunta. A mesma leitura é gravada em mais de
   uma tabela (desnormalização), para cada consulta ler uma única partição, sem `ALLOW FILTERING`.
 - **O dia na chave de partição** limita o tamanho da partição: 86.400 linhas por sensor por dia,
   em vez de uma partição que cresce para sempre.
 - **`ts DESC`** faz as leituras mais recentes virem primeiro, o padrão mais comum.
-- **TTL** de 30 dias (90 dias para leituras fora do normal). O histórico completo fica na Bronze.
+- **TTL** de 30 dias (90 dias para leituras fora do normal e alertas). O histórico completo fica na Bronze.
+- **`alertas_por_linha`** é escrita pelo streaming. A chave inclui `sensor_id` e `anomalia`
+  porque dois sensores podem ter alerta no mesmo milissegundo; um alerta repetido (micro-lote
+  refeito) sobrescreve a mesma linha.
 - **TimeWindowCompactionStrategy:** compactação por janelas de tempo, indicada para séries temporais
   com TTL.
 - **Escrita idempotente:** um `INSERT` com a mesma chave sobrescreve a linha (upsert). Reprocessar
@@ -79,6 +99,14 @@ Atualizado pelo consumidor a cada lote. Não precisa de schema.
 | `sensores:ultimo_visto` | sorted set | sensor → horário da última leitura | — |
 | `contagem:<linha>:<status>:<AAAAMMDDHHMM>` | string (contador) | leituras por status no minuto | 2 h |
 | `metricas:consumidor_bronze` | hash | mensagens, inválidas, lotes | — |
+| `alertas:recentes` | sorted set | `sensor\|anomalia` → horário da detecção | — (a API lê só os últimos minutos) |
+| `alerta:<sensor>:<anomalia>` | hash | último alerta: início, valor, detalhe, detectado_em | 1 h |
+| `alertas:lake:pendentes` | lista | alertas ainda não gravados em `bronze/alertas` | — |
+| `streaming:linha:<linha>:<AAAAMMDDHHMM>` | hash | leituras por status no minuto (janela do streaming) | 2 h |
+| `metricas:streaming_alertas` | hash | alertas por tipo, lotes com alerta | — |
+| `simulador:forcar` | hash | sensor → anomalia a forçar (demonstração) | lido e apagado pelo simulador |
+
+As chaves de alerta são escritas pelo streaming (Entrega 3).
 
 - O hash com expiração faz um sensor parado "sumir" sozinho do estado atual.
 - O sorted set ordenado pelo horário permite listar os sensores há mais tempo sem enviar com um
@@ -122,6 +150,11 @@ Buckets `bronze`, `silver` e `gold` (os dois últimos para a Entrega 2). A Bronz
 passou pelo Kafka, sem transformação, e é a fonte para reprocessar qualquer outra camada.
 Ver [ADR 0002](adr/0002-rustfs-como-object-storage.md) e [ADR 0003](adr/0003-formato-e-particionamento-da-bronze.md).
 
+Desde a Entrega 3, a Bronze também guarda os alertas do streaming em
+`bronze/alertas/dt=AAAA-MM-DD/alertas-<epoch_ms>-lote<n>.jsonl`, um arquivo por minuto, com os
+mesmos campos do tópico `alertas.anomalias`. É a entrada da avaliação contra o gabarito, que
+roda no perfil `pipeline`, sem Kafka nem Cassandra.
+
 ## Silver e Gold (Entrega 2)
 
 Parquet no RustFS, particionado por `dt=AAAA-MM-DD` (UTC). Gerados pelos jobs Spark em `app/spark/`.
@@ -156,6 +189,8 @@ Registros que falharam na validação: `motivo`, `conteudo` (texto original ou o
 | `resumo_linha_hora` | linha × hora | `leituras`, `n_ok/warning/error`, `pct_ok/warning/error`, `sensores_ativos` | visão operacional por linha |
 | `saude_maquina_dia` | máquina × dia | `leituras`, `n_fora_do_normal`, `pct_fora_do_normal`, `pior_status`, `ranking` | quais máquinas precisam de atenção |
 | `anomalias_injetadas_hora` | linha × hora × tipo | `leituras`, `sensores` | gabarito para avaliar a detecção (Entrega 3) |
+| `avaliacao_alertas` | dia × tipo de anomalia | `episodios`, `detectados`, `recall`, `alertas`, `alertas_corretos`, `precisao`, `atraso_mediano_s`, `periodo_inicio/fim` | a detecção está acertando? (Entrega 3) |
+| `qualidade_dados` | dia × checagem | `checagem`, `resultado` (ok/aviso/falha), `severidade`, `valor`, `limite`, `detalhe` | a Silver do dia está boa? (Entrega 3) |
 
 `disponibilidade` = leituras do sensor na hora ÷ rodadas do simulador na hora (número de `ts`
 distintos). Um sensor com anomalia `ausente` fica abaixo de 1.

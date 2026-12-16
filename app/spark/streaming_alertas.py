@@ -12,7 +12,8 @@ Lê o tópico sensores.leituras do Kafka e roda duas consultas contínuas:
      - Kafka, tópico alertas.anomalias (para outros sistemas reagirem);
      - Redis, sorted set alertas:recentes + hash alerta:<sensor>:<anomalia> (estado atual);
      - Cassandra, tabela alertas_por_linha (histórico);
-     - RustFS, bronze/alertas/dt=AAAA-MM-DD/*.jsonl, em blocos de 1 minuto: entrada da
+     - RustFS, bronze/alertas/dt=AAAA-MM-DD/*.jsonl, em blocos de 1 minuto (o bloco em
+       formação fica na lista alertas:lake:pendentes do Redis e sobrevive a reinícios): entrada da
        avaliação contra o gabarito (spark/avaliar_alertas.py), que roda no perfil pipeline,
        sem Kafka nem Cassandra.
 
@@ -46,6 +47,7 @@ TTL_ALERTA_REDIS_S = 3600
 TTL_JANELA_REDIS_S = 2 * 3600
 PREFIXO_ALERTAS_LAKE = "alertas"
 DESCARGA_LAKE_S = 60
+CHAVE_PENDENTES_LAKE = "alertas:lake:pendentes"
 
 ESQUEMA_ALERTA = ("sensor_id string, maquina_id string, linha_id string, tipo string, anomalia string, "
                   "ts_inicio string, valor double, detalhe string, detectado_em string")
@@ -158,12 +160,12 @@ class Destinos:
         from ingestao.consumidor_bronze import criar_s3
 
         self.s3 = criar_s3()
-        self.pendentes_lake: list[dict] = []
         self.ultima_descarga = time.monotonic()
 
     def gravar_alertas(self, df, lote_id: int) -> None:
         from datetime import datetime
 
+        self.descarregar_lake(lote_id)
         alertas = [r.asDict() for r in df.collect()]
         if not alertas:
             return
@@ -180,6 +182,7 @@ class Destinos:
                       mapping={k: ("" if v is None else v) for k, v in a.items()})
             pipe.expire(f"alerta:{a['sensor_id']}:{a['anomalia']}", TTL_ALERTA_REDIS_S)
             pipe.hincrby("metricas:streaming_alertas", f"alertas_{a['anomalia']}", 1)
+            pipe.rpush(CHAVE_PENDENTES_LAKE, json.dumps(a, ensure_ascii=False))
         pipe.hincrby("metricas:streaming_alertas", "lotes_com_alerta", 1)
         pipe.execute()
 
@@ -189,24 +192,31 @@ class Destinos:
                 a["linha_id"], inicio.date(), inicio, a["sensor_id"], a["anomalia"], a["maquina_id"], a["tipo"],
                 a["valor"], a["detalhe"], datetime.fromisoformat(a["detectado_em"].replace("Z", "+00:00"))))
 
-        self.pendentes_lake.extend(alertas)
-        self.descarregar_lake(lote_id)
         log.info("alertas gravados", extra={"dados": {
             "lote": lote_id, "alertas": len(alertas),
             "por_tipo": _contar(a["anomalia"] for a in alertas)}})
 
     def descarregar_lake(self, lote_id: int, forcar: bool = False) -> None:
-        """Grava os alertas acumulados na Bronze, um arquivo JSONL por dia, a cada minuto."""
-        if not self.pendentes_lake or (not forcar and time.monotonic() - self.ultima_descarga < DESCARGA_LAKE_S):
+        """Grava os alertas acumulados na Bronze, um arquivo JSONL por dia, a cada minuto.
+
+        Os alertas esperam no Redis, não na memória: se o job cair ou for recriado, a próxima
+        descarga leva o que ficou. Só remove da lista depois de gravar no lake.
+        """
+        if not forcar and time.monotonic() - self.ultima_descarga < DESCARGA_LAKE_S:
+            return
+        self.ultima_descarga = time.monotonic()
+        brutos = self.redis.lrange(CHAVE_PENDENTES_LAKE, 0, -1)
+        if not brutos:
             return
         por_dia: dict[str, list[dict]] = {}
-        for a in self.pendentes_lake:
+        for bruto in brutos:
+            a = json.loads(bruto)
             por_dia.setdefault(a["ts_inicio"][:10], []).append(a)
         for dia, itens in por_dia.items():
             chave = f"{PREFIXO_ALERTAS_LAKE}/dt={dia}/alertas-{int(time.time() * 1000)}-lote{lote_id}.jsonl"
             corpo = "".join(json.dumps(a, ensure_ascii=False) + "\n" for a in itens).encode("utf-8")
             self.s3.put_object(Bucket=config.BUCKET_BRONZE, Key=chave, Body=corpo, ContentType="application/x-ndjson")
-        self.pendentes_lake, self.ultima_descarga = [], time.monotonic()
+        self.redis.ltrim(CHAVE_PENDENTES_LAKE, len(brutos), -1)
 
     def gravar_janelas(self, df, lote_id: int) -> None:
         pipe = self.redis.pipeline(transaction=False)

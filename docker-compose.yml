@@ -325,6 +325,7 @@ services:
     environment:
       <<: *app-env
       PYTHONPATH: /app
+      API_URL: http://api:8000   # página de alertas; a API sobe com o perfil ingestao
     ports:
       - "8501:8501"
     depends_on:

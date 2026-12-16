@@ -3,6 +3,7 @@
 Lê as tabelas Parquet do bucket gold no RustFS (comum/lake.py) e mostra, para o dia escolhido:
 indicadores gerais, leituras por status ao longo do dia, disponibilidade dos sensores,
 ranking de saúde das máquinas e anomalias injetadas pelo simulador.
+A página "Alertas" (pages/1_Alertas.py) mostra os alertas do streaming pela API.
 
 Uso:
     docker compose --profile painel up -d      ->  http://localhost:8501
@@ -93,7 +94,7 @@ st.altair_chart(
         color=alt.Color("linha_id:N", title="Linha"),
         tooltip=["linha_id", "hora", alt.Tooltip("pct_fora:Q", format=".2f")],
     ).properties(height=220),
-    use_container_width=True,
+    width="stretch",
 )
 
 # ------------------------------------------------- disponibilidade e saúde
@@ -109,7 +110,7 @@ with esq:
                             scale=alt.Scale(scheme="redyellowgreen", domain=[0.9, 1.0], clamp=True)),
             tooltip=["sensor_id", "hora", alt.Tooltip("disponibilidade:Q", format=".1%"), "leituras"],
         ).properties(height=max(300, 17 * metricas["sensor_id"].nunique())),
-        use_container_width=True,
+        width="stretch",
     )
 with dir_:
     st.subheader("Saúde das máquinas")
@@ -121,7 +122,7 @@ with dir_:
             tooltip=["maquina_id", "tipo_maquina", "leituras", "n_fora_do_normal",
                      alt.Tooltip("pct_fora_do_normal:Q", format=".2f"), "ranking"],
         ).properties(height=320),
-        use_container_width=True,
+        width="stretch",
     )
     st.subheader("Anomalias injetadas (gabarito)")
     if anomalias.empty:
@@ -134,7 +135,7 @@ with dir_:
                 color=alt.Color("linha_id:N", title="Linha"),
                 tooltip=["anomalia_injetada", "linha_id", "sum(leituras)"],
             ).properties(height=160),
-            use_container_width=True,
+            width="stretch",
         )
 
 # ---------------------------------------------------------- detalhe por sensor
@@ -149,10 +150,10 @@ st.altair_chart(
             x="hora:O", y=alt.Y("valor_medio:Q", title=f"Valor ({detalhe['unidade'].iloc[0]})"),
             tooltip=["hora", "valor_min", "valor_medio", "valor_max", "n_warning", "n_error"]),
     ).properties(height=240),
-    use_container_width=True,
+    width="stretch",
 )
 st.dataframe(
     detalhe[["hora", "leituras", "valor_min", "valor_medio", "valor_max", "desvio_padrao",
              "n_warning", "n_error", "disponibilidade"]],
-    hide_index=True, use_container_width=True,
+    hide_index=True, width="stretch",
 )

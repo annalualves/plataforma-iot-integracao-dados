@@ -76,7 +76,8 @@ else:
     h["ts_inicio"] = pd.to_datetime(h["ts_inicio"], format="ISO8601")
     st.altair_chart(
         alt.Chart(h).mark_tick(thickness=3, size=14).encode(
-            x=alt.X("ts_inicio:T", title="Início da anomalia (UTC)"),
+            x=alt.X("ts_inicio:T", title="Início da anomalia (UTC)", scale=alt.Scale(type="utc"),
+                    axis=alt.Axis(format="%H:%M")),
             y=alt.Y("maquina_id:N", title=None),
             color=alt.Color("anomalia:N", scale=CORES_ANOMALIA, title="Anomalia"),
             tooltip=["ts_inicio", "sensor_id", "anomalia", "valor", "detalhe"],
@@ -96,6 +97,7 @@ with esq:
         a = pd.DataFrame(avaliacao["dados"])
         metricas = a.melt(id_vars=["anomalia"], value_vars=["recall", "precisao"], var_name="métrica",
                           value_name="valor").dropna()
+        metricas["métrica"] = metricas["métrica"].map({"recall": "recall", "precisao": "precisão"})
         st.altair_chart(
             alt.Chart(metricas).mark_bar().encode(
                 x=alt.X("valor:Q", title=None, scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%")),

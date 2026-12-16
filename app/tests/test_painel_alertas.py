@@ -12,7 +12,9 @@ ALERTA = {"sensor_id": "S-L1-M01-TEMP", "maquina_id": "L1-M01", "linha_id": "L1"
           "detectado_em": "2026-12-01T10:00:15.000Z"}
 RESPOSTAS = {
     "/alertas/recentes": [ALERTA, {**ALERTA, "anomalia": "ausente", "valor": None}],
-    "/alertas": {"linha": "L1", "dia": "2026-12-01", "alertas": [ALERTA]},
+    # horários como o Cassandra devolve: sem fração quando o milissegundo é zero
+    "/alertas": {"linha": "L1", "dia": "2026-12-01", "alertas": [
+        {**ALERTA, "ts_inicio": "2026-12-01T10:00:12.250000"}, {**ALERTA, "ts_inicio": "2026-12-01T10:00:13"}]},
     "/gold/avaliacao_alertas": {"dados": [
         {"anomalia": "pico", "episodios": 10, "detectados": 9, "recall": 0.9, "alertas": 9,
          "alertas_corretos": 9, "precisao": 1.0, "atraso_mediano_s": 5.0}]},

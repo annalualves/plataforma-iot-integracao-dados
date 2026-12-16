@@ -72,7 +72,8 @@ elif not historico["alertas"]:
     st.info("Nenhum alerta registrado nesse dia.")
 else:
     h = pd.DataFrame(historico["alertas"])
-    h["ts_inicio"] = pd.to_datetime(h["ts_inicio"])
+    # o Cassandra omite a fração quando o milissegundo é zero: formatos ISO misturados
+    h["ts_inicio"] = pd.to_datetime(h["ts_inicio"], format="ISO8601")
     st.altair_chart(
         alt.Chart(h).mark_tick(thickness=3, size=14).encode(
             x=alt.X("ts_inicio:T", title="Início da anomalia (UTC)"),

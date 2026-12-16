@@ -17,6 +17,8 @@ FOLGA_S segundos). Saída em gold/avaliacao_alertas (dt), uma linha por tipo:
 
 Só entram episódios dentro do período em que o streaming estava rodando (do primeiro ao
 último alerta do dia), para não contar como "não detectado" o que aconteceu com ele parado.
+E só entram alertas do período que a Silver já cobre: o streaming está à frente do lote,
+e um alerta mais novo que a última leitura da Silver ainda não tem gabarito.
 
 Uso:
     spark-submit /opt/app/spark/avaliar_alertas.py --dt 2026-12-16
@@ -78,6 +80,17 @@ def episodios_ausente(silver):
     return (lacunas.join(contagem, ["inicio", "fim"])
             .where(F.col("rodadas") >= MIN_RODADAS_AUSENTE)
             .select("sensor_id", F.lit("ausente").alias("anomalia"), "inicio", "fim"))
+
+
+def recortar_alertas(alertas, silver):
+    """Mantém só os alertas que começam no período coberto pela Silver."""
+    from pyspark.sql import functions as F
+
+    limites = silver.agg(F.min("ts").alias("de"), F.max("ts").alias("ate"))
+    inicio = F.col("ts_inicio").cast("timestamp")
+    return (alertas.crossJoin(F.broadcast(limites))
+            .where((inicio >= F.col("de")) & (inicio <= F.col("ate")))
+            .drop("de", "ate"))
 
 
 def avaliar(episodios, alertas, dt: str):
@@ -148,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     silver = (spark.read.parquet(caminho(config.BUCKET_SILVER, TABELA_LEITURAS))
               .where(F.col("dt") == args.dt).cache())
     episodios = episodios_injetados(silver).unionByName(episodios_ausente(silver))
-    resultado = avaliar(episodios, alertas, args.dt).cache()
+    resultado = avaliar(episodios, recortar_alertas(alertas, silver), args.dt).cache()
     resultado.coalesce(1).write.mode("overwrite").partitionBy("dt").parquet(
         caminho(config.BUCKET_GOLD, "avaliacao_alertas"))
     log.info("avaliacao gravada", extra={"dados": {"dt": args.dt, "alertas_lidos": n_alertas, "por_tipo": [

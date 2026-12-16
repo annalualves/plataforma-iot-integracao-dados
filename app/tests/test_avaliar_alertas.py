@@ -4,7 +4,8 @@ import pytest
 
 pytest.importorskip("pyspark")
 
-from spark.avaliar_alertas import ESQUEMA_ALERTA, avaliar, episodios_ausente, episodios_injetados  # noqa: E402
+from spark.avaliar_alertas import (  # noqa: E402
+    ESQUEMA_ALERTA, avaliar, episodios_ausente, episodios_injetados, recortar_alertas)
 
 T0 = datetime(2026, 12, 1, 10, 0, 0)
 
@@ -71,3 +72,9 @@ def test_episodio_sem_alerta_reduz_o_recall(spark):
     r = {x.anomalia: x for x in avaliar(episodios, alertas, "2026-12-01").collect()}
     assert (r["travado"].detectados, r["travado"].recall, r["travado"].precisao) == (0, 0.0, 0.0)
     assert r["ausente"].episodios == 1 and r["ausente"].recall == 0.0
+
+
+def test_alertas_alem_da_silver_ficam_de_fora(spark):
+    """O streaming está à frente do lote: alerta depois da última leitura da Silver não tem gabarito."""
+    alertas = _alertas(spark, [("A", "pico", 25), ("A", "pico", 40)])
+    assert [r.ts_inicio for r in recortar_alertas(alertas, _silver(spark)).collect()] == [_iso(25)]

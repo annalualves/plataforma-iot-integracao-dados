@@ -13,7 +13,7 @@ Gabarito em episódios, por sensor:
 
 Um alerta acerta se for do mesmo sensor e tipo e começar dentro do episódio (com folga de
 FOLGA_S segundos). Saída em gold/avaliacao_alertas (dt), uma linha por tipo:
-  episodios, detectados, recall, alertas, alertas_corretos, precisao, atraso_medio_s.
+  episodios, detectados, recall, alertas, alertas_corretos, precisao, atraso_mediano_s.
 
 Só entram episódios dentro do período em que o streaming estava rodando (do primeiro ao
 último alerta do dia), para não contar como "não detectado" o que aconteceu com ele parado.
@@ -106,8 +106,10 @@ def avaliar(episodios, alertas, dt: str):
         F.countDistinct("sensor_id", "ts_alerta").alias("alertas"),
         F.countDistinct(F.when(F.col("episodio_id").isNotNull(), F.struct("sensor_id", "ts_alerta")))
          .alias("alertas_corretos"),
-        F.round(F.avg(F.col("detectado_em").cast("double") - F.col("ts_alerta").cast("double")), 2)
-         .alias("atraso_medio_s")))
+        # mediana: depois de uma reinicialização o streaming reprocessa o atraso acumulado, o que
+        # distorceria a média
+        F.round(F.percentile_approx(F.col("detectado_em").cast("double") - F.col("ts_alerta").cast("double"), 0.5), 2)
+         .alias("atraso_mediano_s")))
     por_episodio = (episodios.groupBy("anomalia").agg(F.count("*").alias("episodios"))
                     .join(casados.where("episodio_id is not null").groupBy("anomalia")
                           .agg(F.countDistinct("episodio_id").alias("detectados")), "anomalia", "left"))
@@ -122,7 +124,7 @@ def avaliar(episodios, alertas, dt: str):
             .crossJoin(janela.select(F.col("de").alias("periodo_inicio"), F.col("ate").alias("periodo_fim")))
             .withColumn("dt", F.lit(dt))
             .select("dt", "anomalia", "episodios", "detectados", "recall", "alertas", "alertas_corretos",
-                    "precisao", "atraso_medio_s", "periodo_inicio", "periodo_fim"))
+                    "precisao", "atraso_mediano_s", "periodo_inicio", "periodo_fim"))
 
 
 def main(argv: list[str] | None = None) -> int:

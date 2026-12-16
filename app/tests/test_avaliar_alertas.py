@@ -61,7 +61,7 @@ def test_metricas_por_tipo(spark):
     assert (r["ausente"].detectados, r["ausente"].precisao) == (1, 1.0)
     assert (r["deriva"].episodios, r["deriva"].alertas, r["deriva"].alertas_corretos) == (0, 1, 0)
     assert r["deriva"].recall is None and r["deriva"].precisao == 0.0
-    assert r["travado"].atraso_medio_s == 3.0
+    assert r["travado"].atraso_mediano_s == 3.0
 
 
 def test_episodio_sem_alerta_reduz_o_recall(spark):

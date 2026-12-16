@@ -30,6 +30,8 @@ DOC = """
 | `verificar_silver` | qualidade: partição não vazia, sem duplicatas, sem nulos |
 | `silver_para_gold` | Spark: agregados em `gold/*` |
 | `verificar_gold` | qualidade: tabelas não vazias, disponibilidade entre 0 e 1 |
+| `verificar_qualidade` | relatório de qualidade da Silver (completude, faixas, integridade...) em `gold/qualidade_dados` |
+| `avaliar_alertas` | Spark: alertas do streaming x gabarito do simulador, em `gold/avaliacao_alertas` |
 
 Parâmetro `dt` (AAAA-MM-DD, UTC): dia a processar. Vazio = dia corrente (UTC) da execução.
 """
@@ -72,4 +74,11 @@ with DAG(
     t_verif_gold = BashOperator(task_id="verificar_gold",
                                 bash_command=f"cd /opt/app && python -m spark.verificacoes --camada gold --dt {DT}")
 
-    t_aguardar >> t_silver >> t_verif_silver >> t_gold >> t_verif_gold
+    t_qualidade = BashOperator(task_id="verificar_qualidade",
+                               bash_command=f"cd /opt/app && python -m spark.verificacoes --camada qualidade --dt {DT}")
+    # sem alertas no dia (perfil streaming desligado), o job registra isso e termina com sucesso
+    t_avaliar = BashOperator(task_id="avaliar_alertas",
+                             bash_command=f"{SPARK_SUBMIT} spark/avaliar_alertas.py --dt {DT}")
+
+    t_aguardar >> t_silver >> t_verif_silver >> t_gold >> t_verif_gold >> t_avaliar
+    t_verif_silver >> t_qualidade

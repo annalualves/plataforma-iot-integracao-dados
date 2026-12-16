@@ -312,7 +312,7 @@ services:
     volumes:
       - ./app:/opt/app
       - streaming-checkpoints:/opt/airflow/checkpoints
-    mem_limit: 1200m
+    mem_limit: 1400m   # driver de 640 MB + metaspace + workers Python (pandas) do estado por sensor
     restart: unless-stopped
 
   # ------------------------------------------------------------------ painel

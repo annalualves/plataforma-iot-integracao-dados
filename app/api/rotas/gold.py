@@ -15,6 +15,7 @@ class TabelaGold(str, Enum):
     saude_maquina_dia = "saude_maquina_dia"
     anomalias_injetadas_hora = "anomalias_injetadas_hora"
     avaliacao_alertas = "avaliacao_alertas"
+    qualidade_dados = "qualidade_dados"
 
 
 @rotas.get("/{tabela}", summary="Linhas de uma tabela da Gold num dia (RustFS)")

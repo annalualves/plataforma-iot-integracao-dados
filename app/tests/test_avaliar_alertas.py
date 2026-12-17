@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -7,7 +7,7 @@ pytest.importorskip("pyspark")
 from spark.avaliar_alertas import (  # noqa: E402
     ESQUEMA_ALERTA, avaliar, episodios_ausente, episodios_injetados, recortar_alertas)
 
-T0 = datetime(2026, 12, 1, 10, 0, 0)
+T0 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
 
 
 def _ts(s):
